@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>即時文字雲</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      width: 100vw; height: 100vh;
+      overflow: hidden;
+      background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+      font-family: 'Segoe UI', 'Noto Sans TC', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #title {
+      position: absolute;
+      top: 24px;
+      left: 0; right: 0;
+      text-align: center;
+      color: rgba(255,255,255,0.85);
+      font-size: 1.4rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      pointer-events: none;
+    }
+
+    #canvas-wrap {
+      width: 100%; height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    canvas { max-width: 100%; max-height: 100%; }
+
+    #counter {
+      position: absolute;
+      bottom: 20px;
+      right: 28px;
+      color: rgba(255,255,255,0.35);
+      font-size: 0.85rem;
+      letter-spacing: 0.05em;
+    }
+
+    #empty {
+      position: absolute;
+      color: rgba(255,255,255,0.3);
+      font-size: 1.1rem;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    #pulse {
+      position: absolute;
+      top: 24px;
+      right: 28px;
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: #4ade80;
+      box-shadow: 0 0 8px #4ade80;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%       { opacity: 0.4; transform: scale(0.8); }
+    }
+  </style>
+
+  <!-- wordcloud2.js -->
+  <script src="https://cdn.jsdelivr.net/npm/wordcloud@1.2.2/src/wordcloud2.js"></script>
+</head>
+<body>
+
+  <div id="title">☁️ 即時文字雲</div>
+  <div id="pulse" title="即時連線中"></div>
+
+  <div id="canvas-wrap">
+    <canvas id="wc"></canvas>
+  </div>
+
+  <div id="empty" style="display:none;">等待大家輸入關鍵字…</div>
+  <div id="counter">0 則回應</div>
+
+  <!-- Firebase SDK (ESM) -->
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
+    import { getFirestore, collection, onSnapshot }
+      from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
+
+    const firebaseConfig = {
+      apiKey:            "AIzaSyA32rnJ8XiHXEjEpAdX6XGoTby5G9ly3O8",
+      authDomain:        "seelife-schedule.firebaseapp.com",
+      projectId:         "seelife-schedule",
+      storageBucket:     "seelife-schedule.firebasestorage.app",
+      messagingSenderId: "615840548813",
+      appId:             "1:615840548813:web:3424e6b866c95a3dbde684"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db  = getFirestore(app);
+
+    const canvas  = document.getElementById('wc');
+    const counter = document.getElementById('counter');
+    const empty   = document.getElementById('empty');
+
+    // 畫布自適應視窗
+    function resizeCanvas() {
+      canvas.width  = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    resizeCanvas();
+    window.addEventListener('resize', () => { resizeCanvas(); render(lastList); });
+
+    let lastList = [];
+
+    // 顏色板（亮眼配色）
+    const COLORS = [
+      '#ff6b6b','#ffd93d','#6bcb77','#4d96ff',
+      '#ff922b','#cc5de8','#20c997','#f06595',
+      '#a9e34b','#66d9e8','#ffa94d','#e599f7'
+    ];
+    let colorIdx = 0;
+    const wordColors = {};
+    function colorFor(word) {
+      if (!wordColors[word]) {
+        wordColors[word] = COLORS[colorIdx % COLORS.length];
+        colorIdx++;
+      }
+      return wordColors[word];
+    }
+
+    function render(list) {
+      lastList = list;
+      const total = list.reduce((s, [, v]) => s + v, 0);
+      counter.textContent = `${total} 則回應`;
+
+      if (list.length === 0) {
+        empty.style.display = 'block';
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      empty.style.display = 'none';
+
+      // 字型大小：以頻率為基礎，動態縮放
+      const maxFreq = list[0][1];
+      const minSize = Math.max(18, canvas.width * 0.025);
+      const maxSize = Math.min(180, canvas.width * 0.18);
+
+      const weightedList = list.map(([word, freq]) => {
+        const size = minSize + (freq / maxFreq) * (maxSize - minSize);
+        return [word, Math.round(size)];
+      });
+
+      WordCloud(canvas, {
+        list:           weightedList,
+        gridSize:       Math.round(canvas.width / 60),
+        weightFactor:   1,
+        fontFamily:     '"Noto Sans TC", "Segoe UI", sans-serif',
+        fontWeight:     'bold',
+        color:          (word) => colorFor(word),
+        rotateRatio:    0.3,
+        rotationSteps:  2,
+        backgroundColor:'transparent',
+        drawOutOfBound: false,
+        shrinkToFit:    true,
+        shuffle:        true,
+        clearCanvas:    true,
+      });
+    }
+
+    // 即時監聽 Firestore
+    onSnapshot(collection(db, 'wordcloud_words'), (snapshot) => {
+      const freq = {};
+      snapshot.forEach(doc => {
+        const w = (doc.data().word || '').trim().toLowerCase();
+        if (w) freq[w] = (freq[w] || 0) + 1;
+      });
+      const sorted = Object.entries(freq).sort((a, b) => b[1] - a[1]);
+      render(sorted);
+    });
+  </script>
+</body>
+</html>
